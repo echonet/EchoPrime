@@ -414,8 +414,10 @@ class EchoPrime:
         top_candidate_ids=torch.topk(similarities, k=k, dim=1).indices
         #now predict for each phenotype:
         preds={}
-        for s_dx, section in enumerate(self.section_to_phenotypes.keys()):
-            for pheno in self.section_to_phenotypes[section]:
+        section_index={sec: i for i, sec in enumerate(self.non_empty_sections)}
+        for section, phenotypes in self.section_to_phenotypes.items():
+            s_dx=section_index[section]
+            for pheno in phenotypes:
                 preds[pheno] = np.nanmean([self.candidate_labels[pheno][self.candidate_studies[c_ids]]
                                     for c_ids in top_candidate_ids[s_dx]
                                         if self.candidate_studies[c_ids] in self.candidate_labels[pheno]])
