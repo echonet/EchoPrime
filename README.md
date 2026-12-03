@@ -33,6 +33,9 @@ This project is licensed under the terms of the license listed in the repo.
 
 
 ## FAQ:
+### LVEF looks too off on my data, am I preprocessing wrong?
+EchoPrime always takes every 2nd of the first 32 frames, so on videos with a higher frame rate than the training data (e.g. 50 fps EchoNet-Dynamic) the clip covers less than one heartbeat. Try `EchoPrime(dynamically_adjust_fps=True)`, which resamples each video to the training frame rate (25 fps) using its own fps.
+
 ### How to load pretrained video encoder and text encoder for fune-tuning?
 `load_for_finetuning.py` script shows how to load pretrained EchoPrime video and text encoder.
 
