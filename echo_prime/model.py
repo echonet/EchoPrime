@@ -25,13 +25,17 @@ import transformers
 import utils
 
 class EchoPrime:
-    def __init__(self, device=None, lang='en'):
+    def __init__(self, device=None, lang='en', dynamically_adjust_fps=False):
         """
         Initialize EchoPrime
-        
+
         Args:
             device: Device PyTorch cpu or cuda, it will automatically use cuda if available
             lang (str): language ('en' for english, 'it' for italian) - default to english
+            dynamically_adjust_fps (bool): if True, resample each video using its own frame rate so
+                that the 16 input frames cover the same time span as at train_fps (25 fps).
+                Recommended for data recorded at a different frame rate than the training data
+                (e.g. EchoNet-Dynamic, 50 fps). Default False keeps the original behaviour.
         """
 
         # load language specific files
@@ -63,6 +67,8 @@ class EchoPrime:
         self.view_classifier = view_classifier
         self.frames_to_take=32
         self.frame_stride=2
+        self.dynamically_adjust_fps=dynamically_adjust_fps
+        self.train_fps=25  # average frame rate of the training data, used when dynamically_adjust_fps=True
         self.video_size=224
         self.mean = torch.tensor([29.110628, 28.076836, 29.096405]).reshape(3, 1, 1, 1)
         self.std = torch.tensor([47.989223, 46.456997, 47.20083]).reshape(3, 1, 1, 1)
@@ -83,6 +89,34 @@ class EchoPrime:
         self.candidate_reports = [utils.phrase_decode(vec_phr) for vec_phr in tqdm(candidate_reports)]
         self.candidate_labels = pd.read_pickle("model_data/candidates_data/candidate_labels.pkl")
         self.section_to_phenotypes = pd.read_pickle("assets/section_to_phenotypes.pkl")
+
+    def sample_frames(self, x, fps=None):
+        """
+        Picks frames_to_take//frame_stride frames from x (3, T, H, W). With dynamically_adjust_fps
+        and a known fps, the frames are spaced in time as if the video were recorded at
+        self.train_fps; otherwise every frame_stride-th frame is taken (original behaviour).
+        Videos that are too short are padded with zero frames.
+        """
+        n_out = self.frames_to_take // self.frame_stride
+        adjust = self.dynamically_adjust_fps and fps
+        step = self.frame_stride * (fps / self.train_fps if adjust else 1)
+        idx = torch.round(torch.arange(n_out) * step).long()
+        if idx[-1] >= x.shape[1]:
+            padding = torch.zeros((x.shape[0], int(idx[-1]) + 1 - x.shape[1], *x.shape[2:]), dtype=x.dtype)
+            x = torch.cat((x, padding), dim=1)
+        return x[:, idx]
+
+    @staticmethod
+    def dicom_fps(dcm):
+        """Frame rate from DICOM tags, or None if not available."""
+        frame_time = float(getattr(dcm, "FrameTime", 0) or 0)  # ms per frame
+        if frame_time > 0:
+            return 1000.0 / frame_time
+        for tag in ("CineRate", "RecommendedDisplayFrameRate"):
+            rate = float(getattr(dcm, tag, 0) or 0)
+            if rate > 0:
+                return rate
+        return None
 
     def process_dicoms(self,INPUT):
         """
@@ -128,22 +162,9 @@ class EchoPrime:
                 x = torch.as_tensor(x, dtype=torch.float).permute([3,0,1,2])
                 # normalize
                 x.sub_(self.mean).div_(self.std)
-            
-                ## if not enough frames add padding
-                if x.shape[1] < self.frames_to_take:
-                    padding = torch.zeros(
-                    (
-                        3,
-                        self.frames_to_take - x.shape[1],
-                        self.video_size,
-                        self.video_size,
-                    ),
-                    dtype=torch.float,
-                    )
-                    x = torch.cat((x, padding), dim=1)
-                    
-                start=0
-                stack_of_videos.append(x[:, start : ( start + self.frames_to_take) : self.frame_stride, : , : ])
+
+                # pick frames matching the training frame rate (pads short videos)
+                stack_of_videos.append(self.sample_frames(x, self.dicom_fps(dcm)))
                 
             except Exception as e:
                 print("corrupt file")
@@ -185,21 +206,8 @@ class EchoPrime:
                 # normalize
                 x.sub_(self.mean).div_(self.std)
 
-                ## if not enough frames add padding
-                if x.shape[1] < self.frames_to_take:
-                    padding = torch.zeros(
-                    (
-                        3,
-                        self.frames_to_take - x.shape[1],
-                        self.video_size,
-                        self.video_size,
-                    ),
-                    dtype=torch.float,
-                    )
-                    x = torch.cat((x, padding), dim=1)
-
-                start=0
-                stack_of_videos.append(x[:, start : ( start + self.frames_to_take) : self.frame_stride, : , : ])
+                # pick frames matching the training frame rate (pads short videos)
+                stack_of_videos.append(self.sample_frames(x, fps))
 
             except Exception as e:
                 print("corrupt file")
